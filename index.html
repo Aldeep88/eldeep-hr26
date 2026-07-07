@@ -442,6 +442,60 @@ var getTimeNow = function getTimeNow() {
   var n = new Date();
   return "".concat(String(n.getHours()).padStart(2, "0"), ":").concat(String(n.getMinutes()).padStart(2, "0"));
 };
+
+// ══════════════════════════════════════════════
+//  وقت السيرفر الرسمي (حماية ضد التلاعب في ساعة/تاريخ الجهاز)
+//  بدل ما نعتمد على new Date() الخاص بالجهاز اللي يمكن الموظف يعدله،
+//  بنجيب الوقت الحقيقي من سيرفر Firestore اللي مفيش حد يقدر يلعب فيه.
+// ══════════════════════════════════════════════
+function getServerTime() {
+  return new Promise(function (resolve) {
+    var fsdb = window.__fsdb;
+    if (!fsdb || typeof firebase === "undefined") {
+      resolve({ date: null, verified: false });
+      return;
+    }
+    try {
+      var ref = fsdb.collection("_serverTime").doc("ping");
+      ref.set({ ts: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true })
+        .then(function () {
+          return ref.get({ source: "server" });
+        })
+        .then(function (snap) {
+          var data = snap.data();
+          if (data && data.ts && typeof data.ts.toDate === "function") {
+            resolve({ date: data.ts.toDate(), verified: true });
+          } else {
+            resolve({ date: null, verified: false });
+          }
+        })
+        .catch(function () {
+          resolve({ date: null, verified: false });
+        });
+    } catch (e) {
+      resolve({ date: null, verified: false });
+    }
+  });
+}
+// تحويل تاريخ السيرفر لصيغة YYYY-MM-DD بتوقيت القاهرة دايمًا (بعيد عن تايم-زون الجهاز)
+function fmtServerDate(d) {
+  var parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(d);
+  var map = {};
+  parts.forEach(function (p) { map[p.type] = p.value; });
+  return "".concat(map.year, "-").concat(map.month, "-").concat(map.day);
+}
+// تحويل وقت السيرفر لصيغة HH:mm بتوقيت القاهرة دايمًا
+function fmtServerTime(d) {
+  var parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit", hour12: false
+  }).formatToParts(d);
+  var map = {};
+  parts.forEach(function (p) { map[p.type] = p.value; });
+  var hh = map.hour === "24" ? "00" : map.hour;
+  return "".concat(hh, ":").concat(map.minute);
+}
 var calcWorkHours = function calcWorkHours(checkIn, checkOut) {
   if (!checkIn || !checkOut) return "-";
   var _checkIn$split$map = checkIn.split(":").map(Number),
@@ -7580,10 +7634,23 @@ function EmployeeDashboard(_ref21) {
     _useState108 = _slicedToArray(_useState107, 2),
     msgAlert = _useState108[0],
     setMsgAlert = _useState108[1];
+  var _useStateAttLoading = useState(null),
+    _useStateAttLoading2 = _slicedToArray(_useStateAttLoading, 2),
+    attLoading = _useStateAttLoading2[0],
+    setAttLoading = _useStateAttLoading2[1]; // null | "in" | "out"
   var today = getToday();
   var todayRec = records.find(function (r) {
     return r.employeeId === user.id && r.date === today;
   });
+  // الجلسة المفتوحة (حضور بدون انصراف) بغض النظر عن تاريخها — عشان الشيفت اللي بيعدّي نص الليل
+  // (لو الموظف سجّل حضور الساعة 11 بالليل وهيسجّل انصراف بعد الساعة 12، "امبارح" مبقاش = "النهاردة")
+  var openSession = records.filter(function (r) {
+    return r.employeeId === user.id && !r.checkOut;
+  }).sort(function (a, b) {
+    return (b.date + "T" + (b.checkIn || "")).localeCompare(a.date + "T" + (a.checkIn || ""));
+  })[0] || null;
+  // هل فيه جلسة اتفتحت وليها إنصراف مستني، من يوم مختلف عن النهاردة؟
+  var overnightOpenSession = openSession && openSession.date !== today ? openSession : null;
 
   // الفرع المخصص للموظف
   var empBranch = branches ? branches.find(function (b) {
@@ -7666,44 +7733,99 @@ function EmployeeDashboard(_ref21) {
       toast("سبق تسجيل الحضور اليوم!", "error");
       return;
     }
+    if (overnightOpenSession) {
+      toast("\u26A0\uFE0F \u0644\u0633\u0647 \u0639\u0646\u062F\u0643 \u062A\u0633\u062C\u064A\u0644 \u062D\u0636\u0648\u0631 \u0645\u0641\u062A\u0648\u062D \u0645\u0646 \u064A\u0648\u0645 ".concat(overnightOpenSession.date, " \u2014 \u0633\u062C\u0651\u0644 \u0627\u0644\u0627\u0646\u0635\u0631\u0627\u0641 \u0644\u0647 \u0627\u0644\u0623\u0648\u0644\u0627\u064B"), "error");
+      return;
+    }
     if (wrongBranch) {
       toast("\u274C \u0647\u0630\u0627 \u0627\u0644\u062C\u0647\u0627\u0632 \u0645\u062E\u0635\u0635 \u0644\u0641\u0631\u0639 \"".concat(deviceBranchName, "\" \u2014 \u0644\u0627 \u064A\u0645\u0643\u0646\u0643 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062D\u0636\u0648\u0631 \u0647\u0646\u0627"), "error");
       return;
     }
-    var now = getTimeNow();
-    var late = calcLateMinutes(now, shiftStart, shiftTolerance);
-    var rec = {
-      id: generateId(),
-      employeeId: user.id,
-      date: today,
-      checkIn: now,
-      checkOut: null,
-      status: late > 0 ? "متأخر" : "حاضر",
-      lateMinutes: late,
-      shiftId: user.shiftId || null
-    };
-    setRecords(function (p) {
-      return [].concat(_toConsumableArray(p), [rec]);
+    if (attLoading) return;
+    if (!window.__fsdb) {
+      toast("⚠️ يجب الاتصال بالإنترنت لتسجيل الحضور — التوقيت لازم يتأكد من السيرفر", "error");
+      return;
+    }
+    setAttLoading("in");
+    // بنسجل وقت الجهاز كمان كمرجع تدقيقي فقط (مش بيتحسب عليه الحالة/التأخير)
+    var deviceNow = new Date();
+    var deviceDate = getToday();
+    var deviceTime = getTimeNow();
+    getServerTime().then(function (result) {
+      setAttLoading(null);
+      if (!result.verified || !result.date) {
+        toast("⚠️ تعذّر التحقق من الوقت الرسمي من السيرفر — تأكد من الاتصال بالإنترنت وحاول تاني", "error");
+        return;
+      }
+      var srvDate = fmtServerDate(result.date);
+      var srvTime = fmtServerTime(result.date);
+      // إعادة التأكد إن مفيش تسجيل بالفعل لنفس اليوم (بتوقيت السيرفر) بعد الرجوع من الطلب
+      var alreadyToday = records.some(function (r) {
+        return r.employeeId === user.id && r.date === srvDate;
+      });
+      if (alreadyToday) {
+        toast("سبق تسجيل الحضور اليوم!", "error");
+        return;
+      }
+      // ولا فيه جلسة سابقة لسه متسجلش لها انصراف (من يوم قبل كده)
+      var stillOpen = records.some(function (r) {
+        return r.employeeId === user.id && !r.checkOut && r.date !== srvDate;
+      });
+      if (stillOpen) {
+        toast("\u26A0\uFE0F \u0644\u0633\u0647 \u0639\u0646\u062F\u0643 \u062A\u0633\u062C\u064A\u0644 \u062D\u0636\u0648\u0631 \u0645\u0641\u062A\u0648\u062D \u0645\u0646 \u064A\u0648\u0645 \u0633\u0627\u0628\u0642 \u2014 \u0633\u062C\u0651\u0644 \u0627\u0644\u0627\u0646\u0635\u0631\u0627\u0641 \u0644\u0647 \u0627\u0644\u0623\u0648\u0644\u0627\u064B", "error");
+        return;
+      }
+      var late = calcLateMinutes(srvTime, shiftStart, shiftTolerance);
+      // فرق كبير بين وقت الجهاز والسيرفر (بالدقايق) — مؤشر تلاعب محتمل في ساعة الجهاز، بيتسجل للتدقيق بس
+      var driftMinutes = Math.round(Math.abs(deviceNow.getTime() - result.date.getTime()) / 60000);
+      var rec = {
+        id: generateId(),
+        employeeId: user.id,
+        date: srvDate,
+        checkIn: srvTime,
+        checkOut: null,
+        status: late > 0 ? "متأخر" : "حاضر",
+        lateMinutes: late,
+        shiftId: user.shiftId || null,
+        timeSource: "server-verified",
+        deviceReportedDate: deviceDate,
+        deviceReportedTime: deviceTime,
+        clockDriftMinutes: driftMinutes
+      };
+      setRecords(function (p) {
+        return [].concat(_toConsumableArray(p), [rec]);
+      });
+      toast(late > 0 ? "\u26A0\uFE0F \u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062D\u0636\u0648\u0631 \u2014 \u0645\u062A\u0623\u062E\u0631 ".concat(late, " \u062F\u0642\u064A\u0642\u0629") : "✅ تم تسجيل الحضور بنجاح");
     });
-    toast(late > 0 ? "\u26A0\uFE0F \u062A\u0645 \u062A\u0633\u062C\u064A\u0644 \u0627\u0644\u062D\u0636\u0648\u0631 \u2014 \u0645\u062A\u0623\u062E\u0631 ".concat(late, " \u062F\u0642\u064A\u0642\u0629") : "✅ تم تسجيل الحضور بنجاح");
   }
   function checkOut() {
-    if (!todayRec) {
+    if (!openSession) {
       toast("سجّل حضورك أولاً!", "error");
       return;
     }
-    if (todayRec.checkOut) {
-      toast("سبق تسجيل الانصراف اليوم!", "error");
+    if (attLoading) return;
+    if (!window.__fsdb) {
+      toast("⚠️ يجب الاتصال بالإنترنت لتسجيل الانصراف — التوقيت لازم يتأكد من السيرفر", "error");
       return;
     }
-    setRecords(function (p) {
-      return p.map(function (r) {
-        return r.id === todayRec.id ? _objectSpread(_objectSpread({}, r), {}, {
-          checkOut: getTimeNow()
-        }) : r;
+    setAttLoading("out");
+    var sessionId = openSession.id;
+    getServerTime().then(function (result) {
+      setAttLoading(null);
+      if (!result.verified || !result.date) {
+        toast("⚠️ تعذّر التحقق من الوقت الرسمي من السيرفر — تأكد من الاتصال بالإنترنت وحاول تاني", "error");
+        return;
+      }
+      var srvTime = fmtServerTime(result.date);
+      setRecords(function (p) {
+        return p.map(function (r) {
+          return r.id === sessionId ? _objectSpread(_objectSpread({}, r), {}, {
+            checkOut: srvTime
+          }) : r;
+        });
       });
+      toast("✅ تم تسجيل الانصراف بنجاح");
     });
-    toast("✅ تم تسجيل الانصراف بنجاح");
   }
   var myRecords = records.filter(function (r) {
     return r.employeeId === user.id;
@@ -8060,7 +8182,27 @@ function EmployeeDashboard(_ref21) {
       color: "#d97706",
       marginTop: 4
     }
-  }, "\u26A0\uFE0F \u062A\u0623\u062E\u064A\u0631: ", todayRec.lateMinutes, " \u062F\u0642\u064A\u0642\u0629")) : /*#__PURE__*/React.createElement("div", {
+  }, "\u26A0\uFE0F \u062A\u0623\u062E\u064A\u0631: ", todayRec.lateMinutes, " \u062F\u0642\u064A\u0642\u0629")) : overnightOpenSession ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: "#eff6ff",
+      border: "1px solid #bfdbfe",
+      borderRadius: 12,
+      padding: "14px 20px",
+      marginBottom: 18
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      color: "#2563a8",
+      fontWeight: "700"
+    }
+  }, "\uD83C\uDF19 \u0644\u0633\u0647 \u0641\u064A \u0648\u0631\u062F\u064A\u0629 \u0645\u0646 \u064A\u0648\u0645 ", overnightOpenSession.date, " \u2014 \u062D\u0636\u0648\u0631: ", /*#__PURE__*/React.createElement("strong", null, overnightOpenSession.checkIn)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 12,
+      color: "#64748b",
+      marginTop: 4
+    }
+  }, "\u0644\u0633\u0647 \u0645\u0627 \u0633\u062C\u0651\u0644\u062A\u0634 \u0627\u0646\u0635\u0631\u0627\u0641\u060C \u062F\u0648\u0633 \u0632\u0631\u0627\u0631 \u0627\u0644\u0627\u0646\u0635\u0631\u0627\u0641 \u0644\u0645\u0627 \u062A\u062E\u0644\u0635")) : /*#__PURE__*/React.createElement("div", {
     style: {
       background: "#fffbeb",
       border: "1px solid #fde68a",
@@ -8088,36 +8230,36 @@ function EmployeeDashboard(_ref21) {
     }
   }, /*#__PURE__*/React.createElement("button", {
     onClick: checkIn,
-    disabled: !!todayRec || !!wrongBranch,
+    disabled: !!todayRec || !!overnightOpenSession || !!wrongBranch || !!attLoading,
     style: {
       padding: "15px 30px",
       border: "none",
       borderRadius: 14,
       fontWeight: "800",
       fontSize: 16,
-      cursor: todayRec || wrongBranch ? "not-allowed" : "pointer",
+      cursor: todayRec || overnightOpenSession || wrongBranch || attLoading ? "not-allowed" : "pointer",
       fontFamily: "Cairo, Arial",
-      background: todayRec || wrongBranch ? "#e2e8f0" : "linear-gradient(135deg,#16a34a,#22c55e)",
-      color: todayRec || wrongBranch ? "#94a3b8" : "white",
-      boxShadow: todayRec || wrongBranch ? "none" : "0 6px 18px rgba(22,163,74,0.4)",
-      animation: !todayRec && !wrongBranch ? "pulse2 2s ease-in-out infinite" : "none"
+      background: todayRec || overnightOpenSession || wrongBranch || attLoading ? "#e2e8f0" : "linear-gradient(135deg,#16a34a,#22c55e)",
+      color: todayRec || overnightOpenSession || wrongBranch || attLoading ? "#94a3b8" : "white",
+      boxShadow: todayRec || overnightOpenSession || wrongBranch || attLoading ? "none" : "0 6px 18px rgba(22,163,74,0.4)",
+      animation: !todayRec && !overnightOpenSession && !wrongBranch && !attLoading ? "pulse2 2s ease-in-out infinite" : "none"
     }
-  }, "\u2705 \u062A\u0633\u062C\u064A\u0644 \u062D\u0636\u0648\u0631"), /*#__PURE__*/React.createElement("button", {
+  }, attLoading === "in" ? "⏳ جارٍ التحقق من وقت السيرفر..." : "\u2705 \u062A\u0633\u062C\u064A\u0644 \u062D\u0636\u0648\u0631"), /*#__PURE__*/React.createElement("button", {
     onClick: checkOut,
-    disabled: !todayRec || !!(todayRec !== null && todayRec !== void 0 && todayRec.checkOut),
+    disabled: !openSession || !!attLoading,
     style: {
       padding: "15px 30px",
       border: "none",
       borderRadius: 14,
       fontWeight: "800",
       fontSize: 16,
-      cursor: !todayRec || todayRec !== null && todayRec !== void 0 && todayRec.checkOut ? "not-allowed" : "pointer",
+      cursor: !openSession || attLoading ? "not-allowed" : "pointer",
       fontFamily: "Cairo, Arial",
-      background: !todayRec || todayRec !== null && todayRec !== void 0 && todayRec.checkOut ? "#e2e8f0" : "linear-gradient(135deg,#dc2626,#ef4444)",
-      color: !todayRec || todayRec !== null && todayRec !== void 0 && todayRec.checkOut ? "#94a3b8" : "white",
-      boxShadow: !todayRec || todayRec !== null && todayRec !== void 0 && todayRec.checkOut ? "none" : "0 6px 18px rgba(220,38,38,0.4)"
+      background: !openSession || attLoading ? "#e2e8f0" : "linear-gradient(135deg,#dc2626,#ef4444)",
+      color: !openSession || attLoading ? "#94a3b8" : "white",
+      boxShadow: !openSession || attLoading ? "none" : "0 6px 18px rgba(220,38,38,0.4)"
     }
-  }, "\uD83D\uDEAA \u062A\u0633\u062C\u064A\u0644 \u0627\u0646\u0635\u0631\u0627\u0641")), wrongBranch && /*#__PURE__*/React.createElement("div", {
+  }, attLoading === "out" ? "⏳ جارٍ التحقق من وقت السيرفر..." : "\uD83D\uDEAA \u062A\u0633\u062C\u064A\u0644 \u0627\u0646\u0635\u0631\u0627\u0641")), wrongBranch && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 14,
       background: "#fef2f2",
