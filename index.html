@@ -496,6 +496,31 @@ function fmtServerTime(d) {
   var hh = map.hour === "24" ? "00" : map.hour;
   return "".concat(hh, ":").concat(map.minute);
 }
+// ══════════════════════════════════════════════
+//  قفل يوم العمل تلقائيًا الساعة 4 الصبح
+//  لو موظف نسي يسجّل انصراف، بعد الساعة 4 الصبح (بتوقيت القاهرة)
+//  زر الانصراف بتاعه يقفل تلقائي وسجل الحضور بتاعه بيفضل زي ما هو
+//  (حضور بدون انصراف)، وفي نفس الوقت زر الحضور بتاعه ليوم جديد يشتغل عادي.
+//  قبل الساعة 4 الصبح، الجلسة بتفضل مفتوحة عشان اللي بيكملوا بعد نص الليل.
+// ══════════════════════════════════════════════
+var ATTENDANCE_CUTOFF_TIME = "04:00";
+function addDaysToDateStr(dateStr, days) {
+  var d = new Date(dateStr + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().split("T")[0];
+}
+function isSessionStillOpen(rec, nowDate) {
+  if (!rec || rec.checkOut) return false;
+  var nowD = fmtServerDate(nowDate);
+  var nowT = fmtServerTime(nowDate);
+  // لسه في نفس يوم الحضور -> الجلسة مفتوحة عادي
+  if (nowD === rec.date) return true;
+  // في اليوم اللي بعد الحضور، وقبل ساعة القفل (4 الصبح) -> لسه مفتوحة
+  var cutoffDate = addDaysToDateStr(rec.date, 1);
+  if (nowD === cutoffDate && nowT < ATTENDANCE_CUTOFF_TIME) return true;
+  // غير كده (وصلنا لساعة القفل أو بعدها، أو فاتت أيام) -> اتقفلت تلقائي
+  return false;
+}
 var calcWorkHours = function calcWorkHours(checkIn, checkOut) {
   if (!checkIn || !checkOut) return "-";
   var _checkIn$split$map = checkIn.split(":").map(Number),
@@ -7638,14 +7663,39 @@ function EmployeeDashboard(_ref21) {
     _useStateAttLoading2 = _slicedToArray(_useStateAttLoading, 2),
     attLoading = _useStateAttLoading2[0],
     setAttLoading = _useStateAttLoading2[1]; // null | "in" | "out"
-  var today = getToday();
+  // فارق التوقيت بين جهاز الموظف ووقت سيرفر Firestore الرسمي (بالميلي ثانية)
+  // بنستخدمه عشان أي حساب لـ"الوقت الحالي" في الواجهة (زي قفل الجلسة الساعة 4 الصبح)
+  // يبقى معتمد على وقت السيرفر مش على ساعة الجهاز، حتى لو ساعة الجهاز غلط أو متلاعب فيها.
+  var _useStateServerOffset = useState(0),
+    _useStateServerOffset2 = _slicedToArray(_useStateServerOffset, 2),
+    serverOffsetMs = _useStateServerOffset2[0],
+    setServerOffsetMs = _useStateServerOffset2[1];
+  useEffect(function () {
+    var cancelled = false;
+    function syncServerTime() {
+      getServerTime().then(function (result) {
+        if (!cancelled && result.verified && result.date) {
+          setServerOffsetMs(result.date.getTime() - Date.now());
+        }
+      });
+    }
+    syncServerTime();
+    var syncInterval = setInterval(syncServerTime, 5 * 60 * 1000); // إعادة مزامنة كل 5 دقايق
+    return function () {
+      cancelled = true;
+      clearInterval(syncInterval);
+    };
+  }, []);
+  // الوقت الحالي "بتوقيت السيرفر" — بيتحدث كل ثانية زي time بالظبط بس مضاف عليه الفارق
+  var serverNow = new Date(time.getTime() + serverOffsetMs);
+  var today = fmtServerDate(serverNow);
   var todayRec = records.find(function (r) {
     return r.employeeId === user.id && r.date === today;
   });
   // الجلسة المفتوحة (حضور بدون انصراف) بغض النظر عن تاريخها — عشان الشيفت اللي بيعدّي نص الليل
   // (لو الموظف سجّل حضور الساعة 11 بالليل وهيسجّل انصراف بعد الساعة 12، "امبارح" مبقاش = "النهاردة")
   var openSession = records.filter(function (r) {
-    return r.employeeId === user.id && !r.checkOut;
+    return r.employeeId === user.id && !r.checkOut && isSessionStillOpen(r, serverNow);
   }).sort(function (a, b) {
     return (b.date + "T" + (b.checkIn || "")).localeCompare(a.date + "T" + (a.checkIn || ""));
   })[0] || null;
@@ -7769,7 +7819,7 @@ function EmployeeDashboard(_ref21) {
       }
       // ولا فيه جلسة سابقة لسه متسجلش لها انصراف (من يوم قبل كده)
       var stillOpen = records.some(function (r) {
-        return r.employeeId === user.id && !r.checkOut && r.date !== srvDate;
+        return r.employeeId === user.id && !r.checkOut && r.date !== srvDate && isSessionStillOpen(r, result.date);
       });
       if (stillOpen) {
         toast("\u26A0\uFE0F \u0644\u0633\u0647 \u0639\u0646\u062F\u0643 \u062A\u0633\u062C\u064A\u0644 \u062D\u0636\u0648\u0631 \u0645\u0641\u062A\u0648\u062D \u0645\u0646 \u064A\u0648\u0645 \u0633\u0627\u0628\u0642 \u2014 \u0633\u062C\u0651\u0644 \u0627\u0644\u0627\u0646\u0635\u0631\u0627\u0641 \u0644\u0647 \u0627\u0644\u0623\u0648\u0644\u0627\u064B", "error");
