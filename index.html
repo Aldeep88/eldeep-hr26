@@ -423,9 +423,132 @@ function exportExcel(_ref2) {
           }
         }
       });
+      // تنسيق رقمي مخصص (زي ساعات العمل [h]:mm) عشان اكسل يقدر يجمعها كوقت فعلي
+      if (col.numFmt && typeof r[col.key] === "number") {
+        ws[addr].z = col.numFmt;
+      }
     });
   });
   XLSX.utils.book_append_sheet(wb, ws, sheetName || "التقرير");
+
+  // ─── شيتات إضافية (مثال: ملخص إجمالي ساعات كل موظف) ───
+  var extraSheets = _ref2.extraSheets;
+  if (extraSheets && extraSheets.length > 0) {
+    extraSheets.forEach(function (es) {
+      var esData = [];
+      esData.push([es.title || es.sheetName || "ملخص"]);
+      esData.push([]);
+      esData.push(es.columns.map(function (c) {
+        return c.header;
+      }));
+      es.rows.forEach(function (r) {
+        return esData.push(es.columns.map(function (c) {
+          var _v;
+          return (_v = r[c.key]) !== null && _v !== void 0 ? _v : "-";
+        }));
+      });
+      var esWs = XLSX.utils.aoa_to_sheet(esData);
+      esWs["!cols"] = es.columns.map(function (c) {
+        return {
+          wch: c.width || 20
+        };
+      });
+      esWs["!merges"] = [{
+        s: {
+          r: 0,
+          c: 0
+        },
+        e: {
+          r: 0,
+          c: es.columns.length - 1
+        }
+      }];
+      var styleEsCell = function styleEsCell(addr, style) {
+        if (!esWs[addr]) esWs[addr] = {
+          t: "s",
+          v: ""
+        };
+        esWs[addr].s = style;
+      };
+      styleEsCell("A1", {
+        font: {
+          bold: true,
+          sz: 13,
+          color: {
+            rgb: "FFFFFF"
+          }
+        },
+        fill: {
+          fgColor: {
+            rgb: "1E3A5F"
+          }
+        },
+        alignment: {
+          horizontal: "center",
+          vertical: "center"
+        }
+      });
+      es.columns.forEach(function (_, ci) {
+        var addr = XLSX.utils.encode_cell({
+          r: 2,
+          c: ci
+        });
+        styleEsCell(addr, {
+          font: {
+            bold: true,
+            color: {
+              rgb: "FFFFFF"
+            },
+            sz: 11
+          },
+          fill: {
+            fgColor: {
+              rgb: "2563A8"
+            }
+          },
+          alignment: {
+            horizontal: "center"
+          }
+        });
+      });
+      es.rows.forEach(function (r, ri) {
+        var rowIdx = 3 + ri;
+        var isAlt = ri % 2 === 1;
+        es.columns.forEach(function (c, ci) {
+          var addr = XLSX.utils.encode_cell({
+            r: rowIdx,
+            c: ci
+          });
+          styleEsCell(addr, {
+            font: {
+              sz: 10,
+              bold: c.key === "totalHours"
+            },
+            fill: {
+              fgColor: {
+                rgb: isAlt ? "EFF6FF" : "FFFFFF"
+              }
+            },
+            alignment: {
+              horizontal: "center"
+            },
+            border: {
+              bottom: {
+                style: "thin",
+                color: {
+                  rgb: "E2E8F0"
+                }
+              }
+            }
+          });
+          if (c.numFmt && typeof r[c.key] === "number") {
+            esWs[addr].z = c.numFmt;
+          }
+        });
+      });
+      XLSX.utils.book_append_sheet(wb, esWs, es.sheetName || "ملخص");
+    });
+  }
   XLSX.writeFile(wb, filename || "تقرير.xlsx");
 }
 
@@ -539,6 +662,38 @@ var calcWorkHours = function calcWorkHours(checkIn, checkOut) {
   var h = Math.floor(diff / 60);
   var m = diff % 60;
   return "".concat(h, "\u0633 ").concat(m, "\u062F");
+};
+// دقائق العمل كرقم صحيح (بدون نص) — أساس لأي تنسيق تاني
+var calcWorkMinutes = function calcWorkMinutes(checkIn, checkOut) {
+  if (!checkIn || !checkOut) return 0;
+  var _ci = checkIn.split(":").map(Number),
+    _ci2 = _slicedToArray(_ci, 2),
+    ih = _ci2[0],
+    im = _ci2[1];
+  var _co = checkOut.split(":").map(Number),
+    _co2 = _slicedToArray(_co, 2),
+    oh = _co2[0],
+    om = _co2[1];
+  var diff = oh * 60 + om - (ih * 60 + im);
+  if (diff <= 0) diff += 24 * 60;
+  if (diff > 24 * 60) return 0;
+  return diff;
+};
+// تنسيق ساعات العمل كرقم بصيغة "8:40" بدل "8س 40د"
+var formatWorkHM = function formatWorkHM(checkIn, checkOut) {
+  if (!checkIn || !checkOut) return "-";
+  var mins = calcWorkMinutes(checkIn, checkOut);
+  if (mins <= 0) return "-";
+  var h = Math.floor(mins / 60);
+  var m = mins % 60;
+  return "".concat(h, ":").concat(String(m).padStart(2, "0"));
+};
+// نفس القيمة كرقم (كسر من اليوم) عشان اكسل يقدر يجمعها فعليًا كوقت [h]:mm
+var workHoursFraction = function workHoursFraction(checkIn, checkOut) {
+  if (!checkIn || !checkOut) return "-";
+  var mins = calcWorkMinutes(checkIn, checkOut);
+  if (mins <= 0) return "-";
+  return mins / 1440;
 };
 var calcLateMinutes = function calcLateMinutes(checkIn, workStart, tolerance) {
   if (!checkIn) return 0;
@@ -3462,7 +3617,8 @@ function TabAttendance(_ref10) {
     }, {
       key: "workHours",
       header: "ساعات العمل",
-      width: 14
+      width: 14,
+      numFmt: "[h]:mm"
     }, {
       key: "lateMinutes",
       header: "التأخير (دقيقة)",
@@ -3479,11 +3635,46 @@ function TabAttendance(_ref10) {
         day: dayNameAr(r.date),
         checkIn: r.checkIn || "-",
         checkOut: r.checkOut || "-",
-        workHours: calcWorkHours(r.checkIn, r.checkOut),
+        workHours: workHoursFraction(r.checkIn, r.checkOut),
         lateMinutes: r.lateMinutes || 0,
         status: r.status
       };
     });
+
+    // ─── ملخص إجمالي ساعات كل موظف (لو مفيش فلترة على موظف معين) ───
+    var extraSheets = [];
+    if (filterEmp === "all") {
+      var totalsMap = {};
+      filtered.forEach(function (r) {
+        var mins = calcWorkMinutes(r.checkIn, r.checkOut);
+        totalsMap[r.employeeId] = (totalsMap[r.employeeId] || 0) + mins;
+      });
+      var summaryRows = Object.keys(totalsMap).map(function (empId) {
+        return {
+          name: getEmpName(empId),
+          totalHours: totalsMap[empId] / 1440
+        };
+      }).sort(function (a, b) {
+        return b.totalHours - a.totalHours;
+      });
+      if (summaryRows.length > 0) {
+        extraSheets.push({
+          sheetName: "إجمالي ساعات الموظفين",
+          title: "إجمالي ساعات العمل لكل موظف \u2014 \u0645\u0646 ".concat(filterFrom || "البداية", " \u0625\u0644\u0649 ").concat(filterTo || "النهاية"),
+          columns: [{
+            key: "name",
+            header: "اسم الموظف",
+            width: 24
+          }, {
+            key: "totalHours",
+            header: "إجمالي ساعات العمل",
+            width: 18,
+            numFmt: "[h]:mm"
+          }],
+          rows: summaryRows
+        });
+      }
+    }
     exportExcel({
       title: "سجل الحضور والانصراف",
       subtitle: "\u0645\u0646 ".concat(filterFrom || "البداية", " \u0625\u0644\u0649 ").concat(filterTo || "النهاية"),
@@ -3504,9 +3695,10 @@ function TabAttendance(_ref10) {
       }],
       filename: "\u0633\u062C\u0644_\u0627\u0644\u062D\u0636\u0648\u0631_".concat(getToday(), ".xlsx"),
       sheetName: "سجل الحضور",
-      companyName: settings === null || settings === void 0 ? void 0 : settings.companyName
+      companyName: settings === null || settings === void 0 ? void 0 : settings.companyName,
+      extraSheets: extraSheets
     });
-    toast("✅ تم تصدير ملف Excel");
+    toast(filterEmp === "all" && extraSheets.length > 0 ? "✅ تم تصدير Excel مع ملخص ساعات الموظفين" : "✅ تم تصدير ملف Excel");
   }
 
   // ─── PDF (نافذة طباعة) ───
@@ -3547,7 +3739,7 @@ function TabAttendance(_ref10) {
         day: dayNameAr(r.date),
         checkIn: r.checkIn || "—",
         checkOut: r.checkOut || "—",
-        workHours: calcWorkHours(r.checkIn, r.checkOut),
+        workHours: formatWorkHM(r.checkIn, r.checkOut),
         lateMinutes: r.lateMinutes > 0 ? "".concat(r.lateMinutes, " \u062F") : "—",
         status: r.status
       };
@@ -3612,7 +3804,7 @@ function TabAttendance(_ref10) {
       var empName = getEmpName(r.employeeId);
       var bg = i % 2 === 0 ? "#f8fafc" : "#ffffff";
       var lateStyle = r.lateMinutes > 0 ? "color:#d97706;font-weight:700;" : "color:#94a3b8;";
-      return "\n      <tr style=\"background:".concat(bg, ";\">\n        <td style=\"padding:11px 14px;font-weight:700;color:#1e293b;\">").concat(empName, "</td>\n        <td style=\"padding:11px 14px;color:#475569;font-size:13px;\">").concat(r.date, "</td>\n        <td style=\"padding:11px 14px;color:#475569;font-size:13px;\">").concat(dayNameAr(r.date), "</td>\n        <td style=\"padding:11px 14px;color:#059669;font-weight:700;\">").concat(r.checkIn || "—", "</td>\n        <td style=\"padding:11px 14px;color:#dc2626;font-weight:700;\">").concat(r.checkOut || "—", "</td>\n        <td style=\"padding:11px 14px;color:#2563a8;font-weight:700;\">").concat(calcWorkHours(r.checkIn, r.checkOut), "</td>\n        <td style=\"padding:11px 14px;").concat(lateStyle, "font-size:13px;\">").concat(r.lateMinutes > 0 ? r.lateMinutes + " د" : "—", "</td>\n        <td style=\"padding:11px 14px;\">").concat(statusBadge(r.status), "</td>\n      </tr>");
+      return "\n      <tr style=\"background:".concat(bg, ";\">\n        <td style=\"padding:11px 14px;font-weight:700;color:#1e293b;\">").concat(empName, "</td>\n        <td style=\"padding:11px 14px;color:#475569;font-size:13px;\">").concat(r.date, "</td>\n        <td style=\"padding:11px 14px;color:#475569;font-size:13px;\">").concat(dayNameAr(r.date), "</td>\n        <td style=\"padding:11px 14px;color:#059669;font-weight:700;\">").concat(r.checkIn || "—", "</td>\n        <td style=\"padding:11px 14px;color:#dc2626;font-weight:700;\">").concat(r.checkOut || "—", "</td>\n        <td style=\"padding:11px 14px;color:#2563a8;font-weight:700;\">").concat(formatWorkHM(r.checkIn, r.checkOut), "</td>\n        <td style=\"padding:11px 14px;").concat(lateStyle, "font-size:13px;\">").concat(r.lateMinutes > 0 ? r.lateMinutes + " د" : "—", "</td>\n        <td style=\"padding:11px 14px;\">").concat(statusBadge(r.status), "</td>\n      </tr>");
     }).join("");
     var logoHTML = companyLogo ? "<img src=\"".concat(companyLogo, "\" style=\"height:52px;max-width:140px;object-fit:contain;border-radius:8px;\" alt=\"logo\"/>") : "<div style=\"width:52px;height:52px;border-radius:12px;background:rgba(255,255,255,0.2);display:flex;align-items:center;justify-content:center;font-size:28px;\">\uD83C\uDFE2</div>";
     var statsCards = [{
@@ -4048,7 +4240,7 @@ function TabAttendance(_ref10) {
         color: "#2563a8",
         fontWeight: "700"
       }
-    }, calcWorkHours(r.checkIn, r.checkOut)), /*#__PURE__*/React.createElement("td", {
+    }, formatWorkHM(r.checkIn, r.checkOut)), /*#__PURE__*/React.createElement("td", {
       style: {
         padding: "11px 14px",
         color: r.lateMinutes > 0 ? "#d97706" : "#94a3b8",
