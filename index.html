@@ -4324,10 +4324,12 @@ function TabMonthlyReport(_ref11) {
     var _loop = function _loop() {
       var dateStr = "".concat(prefix, "-").concat(String(d).padStart(2, "0"));
       var dayOfWeek = new Date(dateStr + "T00:00:00").getDay();
-      if (dayOfWeek === 5 || dayOfWeek === 6) return 1; // continue
       var rec = records.find(function (r) {
         return r.employeeId === selEmp && r.date === dateStr;
       });
+      // الجمعة/السبت بيتشالوا من التقرير بس لو مفيش سجل حضور فيهم فعلاً (يوم راحة حقيقي)
+      // لو الموظف بصم حضور/انصراف في الجمعة أو السبت، لازم يتحسب زي أي يوم عادي
+      if ((dayOfWeek === 5 || dayOfWeek === 6) && !rec) return 1; // continue
       var late = rec ? calcLateMinutes(rec.checkIn, shiftStart, tolerance) : 0;
       rows.push({
         date: dateStr,
