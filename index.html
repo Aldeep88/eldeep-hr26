@@ -620,29 +620,36 @@ function fmtServerTime(d) {
   return "".concat(hh, ":").concat(map.minute);
 }
 // ══════════════════════════════════════════════
-//  قفل يوم العمل تلقائيًا الساعة 4 الصبح
-//  لو موظف نسي يسجّل انصراف، بعد الساعة 4 الصبح (بتوقيت القاهرة)
-//  زر الانصراف بتاعه يقفل تلقائي وسجل الحضور بتاعه بيفضل زي ما هو
-//  (حضور بدون انصراف)، وفي نفس الوقت زر الحضور بتاعه ليوم جديد يشتغل عادي.
-//  قبل الساعة 4 الصبح، الجلسة بتفضل مفتوحة عشان اللي بيكملوا بعد نص الليل.
+//  قفل الجلسة المفتوحة تلقائيًا بعد مرور مدة معقولة من وقت الحضور
+//  (بدل القفل بساعة ثابتة "4 الصبح" لكل الموظفين، اللي كان بيقفل
+//  ورديات الليل الطبيعية اللي بتخلص الساعة 4 أو بعدها).
+//  الجلسة بتفضل مفتوحة طول ما لسه ما عدّاش عليها MAX_SESSION_HOURS
+//  ساعة من لحظة الحضور الفعلية، أيًا كان توقيت الحضور أو الانصراف،
+//  وده بيغطي أي وردية ليلية عادية. لو فعلاً الموظف نسي يمضي انصراف،
+//  بتتقفل تلقائيًا بعد المدة دي وتفضل "حضور بدون انصراف" زي الأول.
 // ══════════════════════════════════════════════
-var ATTENDANCE_CUTOFF_TIME = "04:00";
-function addDaysToDateStr(dateStr, days) {
-  var d = new Date(dateStr + "T00:00:00Z");
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().split("T")[0];
+var MAX_SESSION_HOURS = 16; // تقدر تزوّدها لو عندك ورديات أطول من كده
+// فرق التوقيت بين القاهرة و UTC باللحظة الحالية (بالدقايق) — بيتحسب
+// ديناميكيًا عشان يتماشى تلقائيًا مع أي تغيير في توقيت القاهرة الصيفي
+function cairoOffsetMinutes(refDate) {
+  var utcMs = new Date(refDate.toLocaleString("en-US", { timeZone: "UTC" })).getTime();
+  var cairoMs = new Date(refDate.toLocaleString("en-US", { timeZone: "Africa/Cairo" })).getTime();
+  return Math.round((cairoMs - utcMs) / 60000);
+}
+// إعادة بناء لحظة الحضور الفعلية (كـ Date مطلق) من تاريخ + وقت الحضور
+// المخزّنين بتوقيت القاهرة، عشان نقدر نقارنها بأي لحظة تانية بدقة
+function recCheckInTimestamp(rec, nowDate) {
+  var offsetMin = cairoOffsetMinutes(nowDate);
+  var naiveUTC = new Date(rec.date + "T" + (rec.checkIn || "00:00") + ":00Z");
+  return new Date(naiveUTC.getTime() - offsetMin * 60000);
 }
 function isSessionStillOpen(rec, nowDate) {
   if (!rec || rec.checkOut) return false;
-  var nowD = fmtServerDate(nowDate);
-  var nowT = fmtServerTime(nowDate);
-  // لسه في نفس يوم الحضور -> الجلسة مفتوحة عادي
-  if (nowD === rec.date) return true;
-  // في اليوم اللي بعد الحضور، وقبل ساعة القفل (4 الصبح) -> لسه مفتوحة
-  var cutoffDate = addDaysToDateStr(rec.date, 1);
-  if (nowD === cutoffDate && nowT < ATTENDANCE_CUTOFF_TIME) return true;
-  // غير كده (وصلنا لساعة القفل أو بعدها، أو فاتت أيام) -> اتقفلت تلقائي
-  return false;
+  var checkInTs = recCheckInTimestamp(rec, nowDate);
+  var elapsedHours = (nowDate.getTime() - checkInTs.getTime()) / 3600000;
+  // لسه في حدود المدة المعقولة لجلسة عمل (وبفارق أمان بسيط لو ساعة السيرفر
+  // اتحسبت قبل لحظة الحضور بثوانٍ) -> الجلسة مفتوحة عادي
+  return elapsedHours >= -0.01 && elapsedHours <= MAX_SESSION_HOURS;
 }
 var calcWorkHours = function calcWorkHours(checkIn, checkOut) {
   if (!checkIn || !checkOut) return "-";
