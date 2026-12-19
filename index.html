@@ -111,7 +111,7 @@ var _React = React,
     };
     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
     var db = firebase.firestore();
-    firebase.auth().signInAnonymously().catch(function () {});
+    window.__authReady = firebase.auth().signInAnonymously().catch(function () {});
     window.__fsdb = db;
   } catch (e) {
     console.error("Firebase init error:", e);
@@ -784,11 +784,17 @@ var KEYS = {
 //  DEVICE ID — معرّف ثابت للجهاز في localStorage
 // ══════════════════════════════════════════════
 function getOrCreateDeviceId() {
-  var id = localStorage.getItem(KEYS.deviceId);
+  var id = null;
+  try { id = localStorage.getItem(KEYS.deviceId); } catch (e) {}
+  if (!id) {
+    var m = document.cookie.match(/(?:^|; )att_device_id=([^;]+)/);
+    if (m) id = decodeURIComponent(m[1]);
+  }
   if (!id) {
     id = "dev_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
-    localStorage.setItem(KEYS.deviceId, id);
   }
+  try { localStorage.setItem(KEYS.deviceId, id); } catch (e) {}
+  try { document.cookie = "att_device_id=" + encodeURIComponent(id) + "; max-age=315360000; path=/; SameSite=Lax"; } catch (e) {}
   return id;
 }
 
@@ -815,16 +821,23 @@ function useDeviceAuth() {
     setDeviceName = _useState6[1];
   useEffect(function () {
     var unsub = null;
+    var dead = false;
     function attach() {
+      if (dead) return;
       var db = window.__fsdb;
       if (!db) {
         setTimeout(attach, 300);
         return;
       }
+      // استنى تسجيل الدخول المجهول يخلص قبل أول قراءة
+      Promise.resolve(window.__authReady).then(function () {
+      if (dead) return;
       // استمع على وثيقة الجهاز ده في collection "devices"
-      unsub = db.collection("devices").doc(deviceId).onSnapshot(function (snap) {
+      unsub = db.collection("devices").doc(deviceId).onSnapshot({ includeMetadataChanges: true }, function (snap) {
         if (!snap.exists) {
-          setStatus("unknown"); // جهاز جديد — لسه مش مسجّل
+          // نتيجة فاضية من الكاش (نت ضعيف/قاطع) مش معناها جهاز جديد — استنى السيرفر
+          if (snap.metadata.fromCache) return;
+          setStatus("unknown"); // جهاز جديد فعلاً — لسه مش مسجّل
           return;
         }
         var data = snap.data();
@@ -836,12 +849,17 @@ function useDeviceAuth() {
         } else {
           setStatus("pending");
         }
-      }, function () {
-        return setStatus("unknown");
+      }, function (err) {
+        // خطأ مؤقت: ما نعتبرش الجهاز جديد، نعيد المحاولة
+        console.error("device listener error", err);
+        if (unsub) { try { unsub(); } catch (e) {} unsub = null; }
+        if (!dead) setTimeout(attach, 3000);
+      });
       });
     }
     attach();
     return function () {
+      dead = true;
       return unsub && unsub();
     };
   }, [deviceId]);
@@ -852,15 +870,21 @@ function useDeviceAuth() {
     if (!db) return;
     localStorage.setItem("att_device_name", name);
     setDeviceName(name);
-    db.collection("devices").doc(deviceId).set({
-      deviceId: deviceId,
-      name: name,
-      branchId: branchId || null,
-      status: "pending",
-      requestedAt: new Date().toISOString(),
-      userAgent: navigator.userAgent.slice(0, 100)
-    });
-    setStatus("pending");
+    var ref = db.collection("devices").doc(deviceId);
+    ref.get({ source: "server" }).then(function (s0) {
+      // لو الجهاز معتمد بالفعل، ما نكتبش فوقه
+      if (s0.exists && s0.data().status === "approved") return;
+      return ref.set({
+        deviceId: deviceId,
+        name: name,
+        branchId: branchId || null,
+        status: "pending",
+        requestedAt: new Date().toISOString(),
+        userAgent: navigator.userAgent.slice(0, 100)
+      });
+    }).then(function () {
+      setStatus("pending");
+    }).catch(function (e) { console.error("requestApproval failed", e); });
   }
   return {
     deviceId: deviceId,
@@ -5735,6 +5759,7 @@ function TabSettings(_ref17) {
         while (1) switch (_context.p = _context.n) {
           case 0:
             Object.values(KEYS).forEach(function (k) {
+              if (k === KEYS.deviceId) return;
               return localStorage.removeItem(k);
             });
             db = window.__fsdb;
