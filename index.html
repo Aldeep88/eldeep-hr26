@@ -2894,7 +2894,8 @@ function EmployeeFormModal(_ref0) {
       department: "",
       phone: "",
       shiftId: ((_shifts$ = shifts[0]) === null || _shifts$ === void 0 ? void 0 : _shifts$.id) || "",
-      branchId: ""
+      branchId: "",
+      allowAnyDevice: false
     }),
     _useState52 = _slicedToArray(_useState51, 2),
     form = _useState52[0],
@@ -3046,7 +3047,32 @@ function EmployeeFormModal(_ref0) {
         flexShrink: 0
       }
     }));
-  }))), branches && branches.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }))), /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      marginBottom: 14,
+      padding: "10px 12px",
+      border: "2px solid " + (form.allowAnyDevice ? "#16a34a" : "#e2e8f0"),
+      background: form.allowAnyDevice ? "#f0fdf4" : "white",
+      borderRadius: 8,
+      fontSize: 13,
+      fontWeight: "700",
+      color: "#374151",
+      cursor: "pointer"
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: !!form.allowAnyDevice,
+    onChange: function onChange(e) {
+      return set("allowAnyDevice", e.target.checked);
+    },
+    style: {
+      width: 18,
+      height: 18
+    }
+  }), "\uD83D\uDD13 السماح له بالدخول وتسجيل الحضور من أي جهاز معتمد (حتى لو مش جهاز فرعه)"), branches && branches.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       marginBottom: 14
     }
@@ -7984,7 +8010,7 @@ function EmployeeDashboard(_ref21) {
   }, [deviceId]);
 
   // الموظف من فرع مختلف عن جهاز الفرع الحالي؟
-  var wrongBranch = deviceApprovedBranchId && user.branchId && deviceApprovedBranchId !== user.branchId && branches && branches.length > 0;
+  var wrongBranch = !user.allowAnyDevice && deviceApprovedBranchId && user.branchId && deviceApprovedBranchId !== user.branchId && branches && branches.length > 0;
   var deviceBranchName = wrongBranch ? (_find2 = (branches || []).find(function (b) {
     return b.id === deviceApprovedBranchId;
   })) === null || _find2 === void 0 ? void 0 : _find2.name : null;
@@ -10225,7 +10251,7 @@ function App() {
 
   // الموظفين المرئيين — بس من فرع الجهاز المعتمد
   var visibleEmployees = approvedBranchId && branches.length > 0 ? db.employees.filter(function (e) {
-    return e.branchId === approvedBranchId;
+    return e.branchId === approvedBranchId || e.allowAnyDevice === true;
   }) : db.employees;
   function handleLogin(u) {
     setUser(u);
